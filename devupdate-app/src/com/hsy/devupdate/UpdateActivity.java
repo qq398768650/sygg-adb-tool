@@ -277,16 +277,26 @@ public class UpdateActivity extends Activity {
 
     /** 网络清单和当前列表不一样就重建并重新检查版本。 */
     private void applyProjects(List<String[]> got) {
-        boolean same = got.size() == items.size();
+        // 网络清单可能因为 CDN 缓存比内置清单旧（新景区刚注册、jsDelivr 还没刷出来），
+        // 直接替换会把内置清单里的景区"顶掉"。这里取并集：以网络清单为准，补上内置清单里缺的。
+        List<String[]> merged = new ArrayList<String[]>(got);
+        for (String[] d : DEFAULT_PROJECTS) {
+            boolean found = false;
+            for (String[] g : got) {
+                if (g[0].equals(d[0])) { found = true; break; }
+            }
+            if (!found) merged.add(d);
+        }
+        boolean same = merged.size() == items.size();
         if (same) {
-            for (int i = 0; i < got.size(); i++) {
-                if (!got.get(i)[0].equals(items.get(i).key)) { same = false; break; }
+            for (int i = 0; i < merged.size(); i++) {
+                if (!merged.get(i)[0].equals(items.get(i).key)) { same = false; break; }
             }
         }
         if (same) return;
-        buildItems(got.toArray(new String[got.size()][]));
+        buildItems(merged.toArray(new String[merged.size()][]));
         loadAll();
-        toast("景区清单已更新（" + got.size() + " 个）");
+        toast("景区清单已更新（" + merged.size() + " 个）");
     }
 
     private void loadAll() {
