@@ -423,6 +423,20 @@ DO 能带来两件事：**静默装业务包**（不再弹系统「要安装此�
 - 一台设备只能有一个 DO：已被别的包占用时直接返回错误，提示先点卡片上的「解锁」（`clear_device_owner()` 会硬重启）。
 - **坑**：部分景区包是从同一模板复制的，manifest 里 receiver 类名还写着 `com.hsy.sygg.ApkDeviceAdmin`。云冈石窟 `com.hsy.ygsk` 就是这样 —— 解析出来不是本包前缀**是正常的**，`dpm set-device-owner com.hsy.ygsk/com.hsy.sygg.ApkDeviceAdmin` 依然有效，别当成解析 bug 去"修"。
 
+### 6.10 从发布后台下载安装包（景点安装包列表，2026-12-04 改为并发）
+
+网页「从链接下载安装包」那个下拉（`#pkgSel`）的数据来自 `GET /api/cdn_packages?api_key=` → `list_ar_packages()`。
+
+- **数据链路**：`listArProjects.do` 拿全部项目 → 每个项目拉 `{project}/index.json` → 每个版本拉 `{project}/v{vc}/meta.json`（拿真实文件名与大小）。
+  cdn2 上没有 `index.json` 的老项目回落 `listArAssets.do`，`size` 为 0 的再用 HEAD/Range 探一次。
+- **并发（2026-12-04）**：原来三层全串行（逐项目 index → 逐版本 meta → 逐包 HEAD），19 个景区 52 个包实测 **26 秒**；
+  现在项目 / 版本 / HEAD 三层都用 `ThreadPoolExecutor`（最多 16 线程），同一份数据 **0.6~1 秒**。改的时候别退回串行。
+- **未发布的景区也要列出来**：后台已注册但一个包都没有的项目返回 `unpublished: true`、`url` 为空，前端显示「未发布」并禁止下载。
+  以前这种项目直接不出现，老板看到的就是「新注册的景区在列表里找不到」。
+- **名字**：`PROJECT_CN_NAMES` 是**权威表**（优先级高于后端 `displayName`），因为后台 displayName 有错别字（张壁古堡 → 张碧古堡）
+  和 GBK 乱码，后端没有改名接口。
+- 结果缓存 60 秒（`_CDN_PKG_CACHE`）；改了 server.py 必须重打包 `launcher.exe` 才生效（`release.ps1` 会按 mtime 自动重建）。
+
 ## 7. 代码约定
 
 - 后端只用标准库，**不引入第三方依赖**
