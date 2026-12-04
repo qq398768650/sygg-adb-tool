@@ -1165,7 +1165,7 @@ async function pkgLoad() {
       dlMsg(r.error || '需要访问密钥', 'warn');
       return;
     }
-    const arr = (r.packages || []).filter(p => p && p.url);
+    const arr = (r.packages || []).filter(p => p && (p.url || p.unpublished));
     pkgList = arr;
     sel.innerHTML = '';
     if (!arr.length) {
@@ -1176,13 +1176,19 @@ async function pkgLoad() {
     arr.forEach((p, i) => {
       const o = document.createElement('option');
       o.value = String(i);
-      const bits = [p.name + ' · v' + p.versionCode];
-      if (p.size) bits.push(dlFmtSize(p.size));
-      if (p.latest) bits.push('最新');
+      const bits = [p.name];
+      if (p.unpublished) {
+        bits.push('未发布');
+      } else {
+        bits.push('v' + p.versionCode);
+        if (p.size) bits.push(dlFmtSize(p.size));
+        if (p.latest) bits.push('最新');
+      }
       o.textContent = bits.join(' · ');
       sel.appendChild(o);
     });
-    dlMsg('共 ' + arr.length + ' 个安装包', 'ok');
+    const unpub = arr.filter(p => p.unpublished).length;
+    dlMsg('共 ' + arr.length + ' 个安装包' + (unpub ? '（' + unpub + ' 个景区还没发布过）' : ''), 'ok');
   } catch (e) {
     sel.innerHTML = '';
     const o = document.createElement('option');
@@ -1194,6 +1200,7 @@ async function pkgLoad() {
 function pkgDownload() {
   const p = pkgList[Number($('pkgSel').value)];
   if (!p) { dlMsg('先选一个包', 'err'); return; }
+  if (!p.url) { dlMsg('「' + p.name + '」还没发布过安装包，先去打包发布', 'warn'); return; }
   dlStartWith(p.url, p.key + '_v' + p.versionCode + '.apk', p.sha256 || '', true);
 }
 

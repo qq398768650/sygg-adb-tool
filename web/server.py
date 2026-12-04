@@ -2182,15 +2182,28 @@ PROJECT_CN_NAMES = {
     "qufu_san_kong": "曲阜三孔",
     "qinghuiyuan": "顺德清晖园",
     "shenxi": "山西",
+    # 2026-12-04：后台 displayName 有错别字（张壁古堡 写成 张碧古堡），这里兜一层
+    "zhang_bi_gu_bao": "张壁古堡",
+    "xin_si_jun_ji_nian_guan": "新四军纪念馆",
+    "ri_sheng_chang_piao_hao": "日升昌票号",
+    "jin_shang_bo_wu_yuan": "晋商博物院",
+    "jin_ci_bo_wu_guan": "晋祠博物馆",
+    "hong_dong_da_huai_shu": "洪洞大槐树",
 }
 
 
 def _display_name(p):
-    """取景区显示名：displayName 为空或含 U+FFFD 乱码时用本地中文名兜底，再不行用项目 key。"""
+    """取景区显示名：本地校对表优先，其次后端 displayName，乱码/空时退回项目 key。
+
+    PROJECT_CN_NAMES 是**权威表**（不是只兜乱码）：后端 displayName 有错别字（张壁古堡→张碧古堡）
+    和乱码，注册后改不了，只能展示层纠正。
+    """
     name = (p.get("displayName") or "").strip()
     proj = (p.get("project") or "").strip()
+    if proj in PROJECT_CN_NAMES:
+        return PROJECT_CN_NAMES[proj]
     if (not name) or ("\ufffd" in name):
-        return PROJECT_CN_NAMES.get(proj, proj or "未知景区")
+        return proj or "未知景区"
     return name
 
 
@@ -2243,7 +2256,13 @@ def list_ar_packages(api_key):
     """景区列表 + 各景区 APK 资产，拼成可直接下载的 CDN 地址。
 
     优先 index.json（新链路，能列全），拿不到再回落到 listArAssets.do（老链路项目）。
-    结果缓存 60 秒：否则每开一次页面就要拉 8 个 index + 几十个 meta。
+
+    2026-12-04：整条链路改成并发。原来是「逐景区拉 index → 逐版本拉 meta → 逐包 HEAD」
+    三层串行，19 个景区 52 个包实测 **26 秒**（老板：「这个列表获取的很慢」）。
+    现在三层都用线程池并发，同一份数据 1~3 秒。
+
+    同时把「后台已注册、但还没发布过安装包」的景区也列出来（url 为空、unpublished=true），
+    免得新注册的景区在列表里找不到；这种项前端提示「未发布」、不可下载。
     """
     api_key = (api_key or "").strip()
     if not api_key:
@@ -2254,28 +2273,101 @@ def list_ar_packages(api_key):
         return _CDN_PKG_CACHE["data"]
 
     data = _ar_get("listArProjects.do", api_key)
-    projects = data.get("projects") or []
-    out = []
-    for p in projects:
+    projects = []
+    for p in (data.get("projects") or []):
         proj = (p.get("project") or "").strip()
         if not proj:
             continue
-        cur = p.get("currentVersionCode") or 0
-        display = _display_name(p)
+        projects.append({
+            "project": proj,
+            "name": _display_name(p),
+            "cur": int(p.get("currentVersionCode") or 0),
+            "pkg": (p.get("packageName") or "").strip(),
+        })
+    workers = min(16, max(4, len(projects) * 2))
 
-        by_index = _packages_from_index(proj, display, cur)
-        if by_index is not None:
-            out.extend(by_index)
+    # ① 项目级并发：每个项目拉一次 index.json（单个失败不影响别的景区）
+    def _load_index(item):
+        try:
+            return item, _cdn_json(CDN_DEFAULT + item["project"] + "/index.json")
+        except Exception:
+            return item, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        indexed = list(ex.map(_load_index, projects))
+
+    # ② 版本级并发：把所有要拉的 meta.json 摊平后一次并发
+    jobs = []
+    for item, idx in indexed:
+        for v in ((idx or {}).get("versions") or []):
+            if (v.get("status") or "").strip().lower() in ("deleted", "removed"):
+                continue
+            vc = int(v.get("versionCode") or 0)
+            if vc > 0:
+                jobs.append((item["project"], vc))
+
+    def _load_meta(job):
+        try:
+            return job, (_cdn_json(CDN_DEFAULT + "%s/v%d/meta.json" % job) or {})
+        except Exception:
+            return job, {}
+
+    meta_map = {}
+    if jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            for job, meta in ex.map(_load_meta, jobs):
+                meta_map[job] = meta
+
+    # ③ 组装 index 链路结果
+    out = []
+    no_index = []
+    for item, idx in indexed:
+        proj, display, cur, pkg0 = item["project"], item["name"], item["cur"], item["pkg"]
+        if not idx:
+            no_index.append(item)
             continue
+        for v in (idx.get("versions") or []):
+            if (v.get("status") or "").strip().lower() in ("deleted", "removed"):
+                continue
+            vc = int(v.get("versionCode") or 0)
+            if vc <= 0:
+                continue
+            meta = meta_map.get((proj, vc)) or {}
+            apk_name = ""
+            apk_size = 0
+            for f in (meta.get("files") or []):
+                nm = str(f.get("name") or "")
+                if nm.lower().endswith(".apk"):
+                    apk_name = nm
+                    apk_size = int(f.get("size") or 0)
+                    break
+            pkg = (meta.get("packageName") or v.get("packageName") or pkg0 or "").strip()
+            if not apk_name:
+                if not pkg:
+                    continue
+                apk_name = "%s_v%d.apk" % (pkg, vc)
+            out.append({
+                "name": display,
+                "project": proj,
+                "key": pkg,
+                "versionCode": vc,
+                "size": apk_size,
+                "sha256": meta.get("sha256") or v.get("sha256") or "",
+                "url": CDN_DEFAULT + "%s/v%d/%s" % (proj, vc, apk_name),
+                "publishedAt": meta.get("publishedAt") or v.get("publishedAt") or "",
+                "latest": bool(cur and vc == cur),
+            })
 
-        # 回落：老链路项目（cdn2 上没有 index.json）
+    # ④ 老链路兜底：cdn2 上没有 index.json 的项目走 listArAssets（同样并发）
+    def _load_assets(item):
         try:
             ad = _ar_get("listArAssets.do", api_key,
-                         {"project": proj, "page": 1, "pageSize": 500})
+                         {"project": item["project"], "page": 1, "pageSize": 500})
         except ArAuthError:
             raise
         except Exception:
-            continue
+            return item, []
+        rows = []
         for f in (ad.get("files") or []):
             if (f.get("kind") or "") != "apk":
                 continue
@@ -2283,21 +2375,28 @@ def list_ar_packages(api_key):
             if not rel:
                 continue
             vc = f.get("versionCode") or 0
-            out.append({
-                "name": display,
-                "project": proj,
-                "key": p.get("packageName") or "",
+            rows.append({
+                "name": item["name"],
+                "project": item["project"],
+                "key": item["pkg"],
                 "versionCode": vc,
                 "size": int(f.get("size") or 0),
                 "sha256": f.get("sha256") or "",
                 "url": CDN_DEFAULT + rel,
                 "publishedAt": f.get("mtime") or "",
-                "latest": bool(cur and vc == cur),
+                "latest": bool(item["cur"] and vc == item["cur"]),
             })
-    # 老链路发布的版本没有 meta.json，size 会是 0 —— 用 HEAD/Range 探一次真实大小
-    for rec in out:
-        if rec["size"] > 0:
-            continue
+        return item, rows
+
+    if no_index:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            for item, rows in ex.map(_load_assets, no_index):
+                out.extend(rows)
+
+    # ⑤ 老链路发布的版本没有 meta.json，size 会是 0 —— 并发 HEAD/Range 探一次真实大小
+    probe = [r for r in out if r["size"] <= 0]
+
+    def _probe_size(rec):
         h = _head_headers(rec["url"])
         ln = 0
         for k in ("Content-Length", "content-length"):
@@ -2314,12 +2413,35 @@ def list_ar_packages(api_key):
                     ln = int(cr.rsplit("/", 1)[1])
                 except Exception:
                     pass
-        rec["size"] = ln
+        return ln
+
+    if probe:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            for rec, ln in zip(probe, ex.map(_probe_size, probe)):
+                rec["size"] = ln
 
     # 连 HEAD 都探不到长度的（OSS 上对象已不存在）不列出来，免得点了下载才 404
     out = [r for r in out if r["size"] > 0]
 
-    out.sort(key=lambda r: (r["name"], -(r["versionCode"] or 0)))
+    # ⑥ 后台已注册、但一个包都没有的景区：列最后，标记未发布（新注册的景区也要看得见）
+    covered = {r["project"] for r in out}
+    for item in projects:
+        if item["project"] in covered:
+            continue
+        out.append({
+            "name": item["name"],
+            "project": item["project"],
+            "key": item["pkg"],
+            "versionCode": 0,
+            "size": 0,
+            "sha256": "",
+            "url": "",
+            "publishedAt": "",
+            "latest": False,
+            "unpublished": True,
+        })
+
+    out.sort(key=lambda r: (bool(r.get("unpublished")), r["name"], -(r["versionCode"] or 0)))
     res = {"packages": out}
     _CDN_PKG_CACHE.update({"at": now, "data": res})
     return res
