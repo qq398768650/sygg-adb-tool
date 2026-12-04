@@ -21,6 +21,16 @@
             android:textSize="20sp"
             android:textColor="#F3F4F6" />
 
+        <!-- 「景区应用列表」行标题右侧：WiFi / 蓝牙开关状态（2026-12-04） -->
+        <TextView
+            android:id="@+id/it_net"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:textSize="14sp"
+            android:textColor="#9CA3AF"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/it_badge"
             android:layout_width="wrap_content"

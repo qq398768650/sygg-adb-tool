@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.app.admin.DevicePolicyManager;
 import android.app.role.RoleManager;
+import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -51,6 +52,7 @@ public class MainActivity extends Activity {
         final String title;
         final String sub;
         boolean badge = false;   // 标题右边显示「新版本」红色气泡
+        String net;              // 标题右侧的 WiFi / 蓝牙状态（只在「景区应用列表」行显示）
         Item(int id, String title, String sub) {
             this.id = id;
             this.title = title;
@@ -132,6 +134,15 @@ public class MainActivity extends Activity {
         refreshMenu();
         // 刚连上/刚回到主页时网络可能还没稳，等 3 秒再测延迟
         maybePing(3000);
+        // WiFi / 蓝牙状态每 3 秒对齐一次（可能在系统设置里开关过）
+        ui.removeCallbacks(netTick);
+        ui.post(netTick);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(netTick);
     }
 
     @Override
@@ -248,7 +259,9 @@ public class MainActivity extends Activity {
             items.add(new Item(MENU_BACK, "← 返回景区应用", nm.isEmpty() ? returnPkg : nm));
         }
         items.add(new Item(MENU_WIFI, "连接 WiFi", wifiSub()));
-        items.add(new Item(MENU_UPDATE, "景区应用列表", "选择景区安装、更新或打开应用"));
+        Item upd = new Item(MENU_UPDATE, "景区应用列表", "选择景区安装、更新或打开应用");
+        upd.net = netStatus();
+        items.add(upd);
         items.add(new Item(MENU_GRANT, "一键授权", grantSub()));
         items.add(new Item(MENU_HOME, "默认桌面", homeSub()));
         if (updateReady) {
@@ -262,6 +275,89 @@ public class MainActivity extends Activity {
         // 测延迟是异步刷新的，别把用户刚移到的位置弹回第一项
         if (sel > 0 && sel < items.size()) menu.setSelection(sel);
         if (menu.getChildCount() > 0) menu.requestFocus();
+    }
+
+    // ================= 顶部 WiFi / 蓝牙状态 =================
+
+    /** 「景区应用列表」标题右侧的状态文本：WiFi 开/关 · 蓝牙 开/关。 */
+    private String netStatus() {
+        boolean wifiOn = false;
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            wifiOn = wm != null && wm.isWifiEnabled();
+        } catch (Exception ignored) { }
+        String bt;
+        try {
+            BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+            bt = (a == null) ? "无蓝牙" : (a.isEnabled() ? "蓝牙 开" : "蓝牙 关");
+        } catch (Exception e) { bt = "蓝牙 ?"; }
+        return (wifiOn ? "WiFi 开" : "WiFi 关") + " · " + bt;
+    }
+
+    /** 每 3 秒对齐一次（用户可能在系统设置里开关过）。只在文本变了才重绘。 */
+    private void updateNetRow() {
+        String s = netStatus();
+        boolean changed = false;
+        for (Item it : items) {
+            if (it.id != MENU_UPDATE) continue;
+            if (!s.equals(it.net)) { it.net = s; changed = true; }
+        }
+        if (changed && adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private final Runnable netTick = new Runnable() {
+        @Override public void run() {
+            updateNetRow();
+            ui.postDelayed(this, 3000);
+        }
+    };
+
+    // ================= 点「连接 WiFi」时自动打开 WiFi =================
+
+    /** WiFi 没开就先打开，再进扫描页；打不开也进（页面里会提示"检查 WiFi"）。 */
+    private void openWifiPage() {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wm != null && wm.isWifiEnabled()) {
+            startActivity(new Intent(this, WifiActivity.class));
+            return;
+        }
+        toast("正在打开 WiFi…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean ok = enableWifiBlocking();
+                final String msg = ok ? "" : "系统不允许直接打开 WiFi，请在设置里手动打开";
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!msg.isEmpty()) toast(msg);
+                        updateNetRow();
+                        startActivity(new Intent(MainActivity.this, WifiActivity.class));
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 先调系统 API；Android 10+ 普通应用会被忽略，再借本地 adbd 执行 svc wifi enable 兜底。 */
+    private boolean enableWifiBlocking() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) wm.setWifiEnabled(true);
+        } catch (Exception ignored) { }
+        if (waitWifi(true, 2500)) return true;
+        try {
+            if (AdbLocal.available()) AdbLocal.shell("svc wifi enable", 5000);
+        } catch (Exception ignored) { }
+        return waitWifi(true, 6000);
+    }
+
+    private boolean waitWifi(boolean want, int timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null && wm.isWifiEnabled() == want) return true;
+            try { Thread.sleep(200); } catch (InterruptedException e) { break; }
+        }
+        return false;
     }
 
     // ================= 设备管理员（Device Owner）=================
@@ -467,7 +563,7 @@ public class MainActivity extends Activity {
                 goBackToScenic();
                 break;
             case MENU_WIFI:
-                startActivity(new Intent(this, WifiActivity.class));
+                openWifiPage();
                 break;
             case MENU_UPDATE:
                 startActivity(new Intent(this, UpdateActivity.class));
@@ -781,6 +877,13 @@ public class MainActivity extends Activity {
             ((TextView) v.findViewById(R.id.it_title)).setText(it.title);
             ((TextView) v.findViewById(R.id.it_sub)).setText(it.sub);
             v.findViewById(R.id.it_badge).setVisibility(it.badge ? View.VISIBLE : View.GONE);
+            TextView net = (TextView) v.findViewById(R.id.it_net);
+            if (net != null) {
+                boolean has = it.net != null && !it.net.isEmpty();
+                net.setText(has ? it.net : "");
+                net.setTextColor(has && it.net.startsWith("WiFi 开") ? 0xFF4ADE80 : 0xFF9CA3AF);
+                net.setVisibility(has ? View.VISIBLE : View.GONE);
+            }
             return v;
         }
     }

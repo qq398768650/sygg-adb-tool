@@ -1744,28 +1744,80 @@ def uninstall_one(serial, pkg):
 
 # ---------- 已安装应用列表 ----------
 _APK_PKG_CACHE = {}
+_APK_SCAN_CACHE = {"at": 0, "map": {}}
+# 文件名看不出是哪个景区的通用命名：清洗后没意义，退回显示包名
+_GENERIC_APK_BASE = {"app", "app-release", "app-debug", "release", "base", "unsigned", "output", "launcher"}
+
+
+def _apk_display_name(fn):
+    """从 APK 文件名猜可读名称：沈阳故宫_v67.apk → 沈阳故宫。猜不出（app-release 之类）返回空。"""
+    base = os.path.splitext(os.path.basename(fn))[0]
+    base = re.sub(r"[_\-\s]*v\d+$", "", base, flags=re.I).strip()
+    if not base or base.lower() in _GENERIC_APK_BASE:
+        return ""
+    return base
 
 
 def local_apk_packages():
-    """扫描项目目录下的 APK，返回 {包名: APK 文件名}，用于在应用列表里显示可读名称。"""
+    """扫描项目目录（根目录 + 部署/ 下面几层）里的 APK，返回 {包名: {"file","label"}}。
+
+    设备卡片的应用下拉优先显示这个 label（老板 2026-12-04：「直接显示 APP 名称，不再显示包名」）。
+    目录扫描结果缓存 30 秒，避免每次刷新设备卡片都 walk 一遍部署目录。
+    """
+    now = time.time()
+    if _APK_SCAN_CACHE["map"] and now - _APK_SCAN_CACHE["at"] < 30:
+        return _APK_SCAN_CACHE["map"]
+
     result = {}
-    try:
-        names = [f for f in os.listdir(PROJECT_DIR) if f.lower().endswith(".apk")]
-    except Exception:
-        return result
-    for fn in names:
-        path = os.path.join(PROJECT_DIR, fn)
+
+    def scan(path, label_hint=""):
         try:
             st = os.stat(path)
-            key = (path, st.st_size, int(st.st_mtime))
-            if key not in _APK_PKG_CACHE:
-                pkg_name, _act = parse_apk_manifest(path)
-                _APK_PKG_CACHE[key] = pkg_name or ""
-            pkg = _APK_PKG_CACHE.get(key) or ""
         except Exception:
-            pkg = ""
-        if pkg:
-            result.setdefault(pkg, fn)
+            return
+        key = (path, st.st_size, int(st.st_mtime))
+        if key not in _APK_PKG_CACHE:
+            try:
+                pkg_name, _act = parse_apk_manifest(path)
+            except Exception:
+                pkg_name = ""
+            _APK_PKG_CACHE[key] = pkg_name or ""
+        pkg = _APK_PKG_CACHE.get(key) or ""
+        if not pkg:
+            return
+        prev = result.get(pkg)
+        label = label_hint or _apk_display_name(path)
+        # 已经有可读 label 就不被空 label 覆盖
+        if prev and prev.get("label") and not label:
+            return
+        result[pkg] = {"file": os.path.basename(path), "label": label}
+
+    # ① 项目根目录的 APK
+    try:
+        for fn in os.listdir(PROJECT_DIR):
+            if fn.lower().endswith(".apk"):
+                scan(os.path.join(PROJECT_DIR, fn))
+    except Exception:
+        pass
+
+    # ② 部署/{景区}/*.apk（并行安装/发布产物都在这）
+    deploy = os.path.join(PROJECT_DIR, "部署")
+    if os.path.isdir(deploy):
+        for dirpath, dirs, files in os.walk(deploy):
+            depth = dirpath[len(deploy):].count(os.sep)
+            if depth > 2:
+                dirs[:] = []
+                continue
+            for fn in files:
+                if fn.lower().endswith(".apk"):
+                    scan(os.path.join(dirpath, fn))
+
+    # ③ 更新助手（在 devupdate-app/ 里，不在上面两个目录）
+    helper = os.path.join(PROJECT_DIR, "devupdate-app", "DevUpdate.apk")
+    if os.path.isfile(helper):
+        scan(helper, "安装包更新")
+
+    _APK_SCAN_CACHE.update({"at": now, "map": result})
     return result
 
 
@@ -1786,8 +1838,10 @@ def list_installed_apps(serial):
         pkg = line[len("package:"):].strip()
         if not pkg:
             continue
-        apps.append({"pkg": pkg, "apk": local.get(pkg, "")})
-    apps.sort(key=lambda a: a["pkg"].lower())
+        info = local.get(pkg) or {}
+        apps.append({"pkg": pkg, "apk": info.get("file", ""), "label": info.get("label", "")})
+    # 有可读名称的按名称排，其余的按包名
+    apps.sort(key=lambda a: ((a.get("label") or a["pkg"]).lower()))
     return {"serial": serial, "apps": apps, "error": ""}
 
 
@@ -2252,7 +2306,7 @@ def _packages_from_index(proj, display, cur):
     return out
 
 
-def list_ar_packages(api_key):
+def list_ar_packages(api_key, include_all=False):
     """景区列表 + 各景区 APK 资产，拼成可直接下载的 CDN 地址。
 
     优先 index.json（新链路，能列全），拿不到再回落到 listArAssets.do（老链路项目）。
@@ -2269,7 +2323,7 @@ def list_ar_packages(api_key):
         raise ArAuthError("需要访问密钥")
 
     now = time.time()
-    if _CDN_PKG_CACHE["data"] is not None and now - _CDN_PKG_CACHE["at"] < 60:
+    if not include_all and _CDN_PKG_CACHE["data"] is not None and now - _CDN_PKG_CACHE["at"] < 60:
         return _CDN_PKG_CACHE["data"]
 
     data = _ar_get("listArProjects.do", api_key)
@@ -2442,8 +2496,27 @@ def list_ar_packages(api_key):
         })
 
     out.sort(key=lambda r: (bool(r.get("unpublished")), r["name"], -(r["versionCode"] or 0)))
+
+    # ⑦ 2026-12-04：下载下拉只列每个景区的最新版本（老板：「只显示最新的版本，不要历史版本」）。
+    #    这里按 versionCode 取最大值，不依赖 currentVersionCode（线上版本可能落后于 index 里的最新记录）。
+    #    需要历史版本时给 /api/cdn_packages 传 all=1（默认不带，走缓存）。
+    if not include_all:
+        newest = {}
+        unpublished = []
+        for r in out:
+            if r.get("unpublished"):
+                unpublished.append(r)
+                continue
+            k = r["project"]
+            cur = newest.get(k)
+            if cur is None or (r["versionCode"] or 0) > (cur["versionCode"] or 0):
+                newest[k] = r
+        out = list(newest.values()) + unpublished
+        out.sort(key=lambda r: (bool(r.get("unpublished")), r["name"]))
+
     res = {"packages": out}
-    _CDN_PKG_CACHE.update({"at": now, "data": res})
+    if not include_all:
+        _CDN_PKG_CACHE.update({"at": now, "data": res})
     return res
 
 
@@ -3549,8 +3622,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/cdn_packages":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             api_key = (qs.get("api_key") or [""])[0].strip()
+            all_vers = (qs.get("all") or ["0"])[0].strip() in ("1", "true", "yes")
             try:
-                self._send(200, list_ar_packages(api_key))
+                self._send(200, list_ar_packages(api_key, include_all=all_vers))
             except ArAuthError as e:
                 self._send(200, {"packages": [], "need_key": True,
                                  "error": str(e) or "需要访问密钥"})
