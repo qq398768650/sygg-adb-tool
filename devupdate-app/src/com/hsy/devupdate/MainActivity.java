@@ -314,18 +314,26 @@ public class MainActivity extends Activity {
 
     // ================= 点「连接 WiFi」时自动打开 WiFi =================
 
-    /** WiFi 没开就先打开，再进扫描页；打不开也进（页面里会提示"检查 WiFi"）。 */
+    /** WiFi 没开就先打开，再进扫描页；打不开也进（页面里会提示"检查 WiFi"）。
+     *  蓝牙也一起开（老板 2026-12-04：现场点「连接 WiFi」要 WiFi 和蓝牙都亮）。 */
     private void openWifiPage() {
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        if (wm != null && wm.isWifiEnabled()) {
+        boolean wifiOn = wm != null && wm.isWifiEnabled();
+        boolean btOn = bluetoothOn();
+        if (wifiOn && btOn) {
             startActivity(new Intent(this, WifiActivity.class));
             return;
         }
-        toast("正在打开 WiFi…");
+        toast(wifiOn ? "正在打开蓝牙…" : (btOn ? "正在打开 WiFi…" : "正在打开 WiFi 和蓝牙…"));
         new Thread(new Runnable() {
             @Override public void run() {
-                boolean ok = enableWifiBlocking();
-                final String msg = ok ? "" : "系统不允许直接打开 WiFi，请在设置里手动打开";
+                boolean okWifi = wifiOn || enableWifiBlocking();
+                boolean okBt = btOn || enableBluetoothBlocking();
+                final String msg;
+                if (!okWifi && !okBt) msg = "系统不允许直接打开 WiFi / 蓝牙，请在设置里手动打开";
+                else if (!okWifi) msg = "WiFi 没能自动打开，请在设置里手动打开";
+                else if (!okBt) msg = "蓝牙没能自动打开，请在设置里手动打开";
+                else msg = "";
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (!msg.isEmpty()) toast(msg);
@@ -335,6 +343,44 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    private boolean bluetoothOn() {
+        try {
+            BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+            return a != null && a.isEnabled();
+        } catch (Exception e) { return false; }
+    }
+
+    /** 蓝牙同样两路：系统 API（Android 13+ 对普通应用会忽略）→ 本地 adbd。 */
+    private boolean enableBluetoothBlocking() {
+        try {
+            BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+            if (a == null) return true;                    // 设备没有蓝牙，不算失败
+            if (!a.isEnabled()) a.enable();
+        } catch (Exception ignored) { }
+        if (waitBluetooth(true, 3000)) return true;
+        try {
+            if (AdbLocal.available()) {
+                // Android 11 及以下有 svc，12+ 改成 cmd bluetooth_manager
+                AdbLocal.shell("cmd bluetooth_manager enable", 5000);
+                if (!waitBluetooth(true, 2500)) AdbLocal.shell("svc bluetooth enable", 5000);
+            }
+        } catch (Exception ignored) { }
+        return waitBluetooth(true, 4000);
+    }
+
+    private boolean waitBluetooth(boolean want, int timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            try {
+                BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+                if (a == null) return true;
+                if (a.isEnabled() == want) return true;
+            } catch (Exception ignored) { return false; }
+            try { Thread.sleep(200); } catch (InterruptedException e) { break; }
+        }
+        return false;
     }
 
     /** 先调系统 API；Android 10+ 普通应用会被忽略，再借本地 adbd 执行 svc wifi enable 兜底。 */
