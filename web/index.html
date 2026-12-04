@@ -1627,7 +1627,8 @@ async function wifiInject() {
   const ssid = $('ssid').value.trim();
   const pass = $('pass').value.trim();
   if (!ssid) { toast('请先在 ② WiFi 里填写 SSID', 'err'); return; }
-  const devs = (state.devices || []).filter(d => d.state === 'device');
+  // state.devices 是 serial 字符串数组（/api/devices 只返回可用设备），不是对象
+  const devs = (state.devices || []).filter(s => typeof s === 'string' && s);
   if (!devs.length) { toast('没有在线设备', 'err'); return; }
   const tip = `把 WiFi「${ssid}」注入 ${devs.length} 台设备？\n\n`
     + '不需要设备现在就在这个 WiFi 范围：配置会保存到设备里，'
@@ -1641,7 +1642,7 @@ async function wifiInject() {
   try {
     const r = await api('wifi_inject', { method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ serials: devs.map(d => d.serial), ssid, pass }) });
+      body: JSON.stringify({ serials: devs, ssid, pass }) });
     if (!r.ok) { toast(r.error || '注入失败', 'err', 5000); return; }
     const rs = Object.values(r.results || {});
     const fails = Object.entries(r.results || {}).filter(([, v]) => !v.ok);

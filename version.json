@@ -1,10 +1,10 @@
 {
-  "version": "1.2.6",
-  "notes": "设备卡片应用下拉：直接从设备 APK 读应用名，不再显示包名",
+  "version": "1.2.7",
+  "notes": "修复注入 WiFi 报「没有在线设备」（设备列表是 serial 字符串数组，被当成对象）",
   "files": {
     "launcher.exe": "08ff9ac9eac8e03857c99ebd8bd6124f",
     "web/server.py": "e44dc4ddbc127bae511ad7538df2f528",
-    "web/index.html": "245736e4aba73e689c016483a07e0f55",
+    "web/index.html": "772ebba144fcaf97edb6fdbcd7fdf9fb",
     "web/updater.py": "ee094961d0a2c83c8b498db32a429dc9",
     "启动.bat": "2cf9059ba2f66b7607fd34197477ec81",
     "devupdate-app/DevUpdate.apk": "bafe703bee08ad09658560fd50025cd9",
