@@ -63,8 +63,13 @@ public class UpdateActivity extends Activity {
             {"yu_ci_xian_ya", "榆次县衙", "com.hsy.ycxy"},
             {"ying_xian_mu_ta", "应县木塔", "com.hsy.yxmt"},
             {"qufu_san_kong", "曲阜三孔", "com.hsy.qfsankong"},
-            {"qinghuiyuan", "顺德清晖园", ""},
-            {"shenxi", "山西", ""},
+            {"xin_si_jun_ji_nian_guan", "新四军纪念馆", "com.hsy.xsjjng"},
+            {"ri_sheng_chang_piao_hao", "日升昌票号", "com.hsy.rscph"},
+            {"jin_shang_bo_wu_yuan", "晋商博物院", "com.hsy.jsbwy"},
+            {"jin_ci_bo_wu_guan", "晋祠博物馆", "com.hsy.jcbwg"},
+            {"hong_dong_da_huai_shu", "洪洞大槐树", "com.hsy.hddhs"},
+            {"qinghuiyuan", "顺德清晖园", "com.hsy.qhy"},
+            {"shenxi", "山西", "com.hsy.shenxi"},
     };
 
     /**
