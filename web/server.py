@@ -385,6 +385,120 @@ def _axml_element(data, pos, strings):
     return name, attrs
 
 
+def _axml_application_label(data):
+    """从 AndroidManifest.xml 读 <application android:label>。
+
+    返回 (字面量, 资源id)：label 写成字符串时直接给字面量；写成 @string/app_name 时
+    只能拿到资源 id，要再查 resources.arsc（见 _arsc_resolve_string）。
+    """
+    try:
+        strings = None
+        pos = 8
+        while pos + 8 <= len(data):
+            t, hs, sz = struct.unpack_from("<HHI", data, pos)
+            if sz <= 0:
+                break
+            if t == 0x0001:
+                strings = _axml_strings(data, pos)
+            elif t == 0x0102 and strings:
+                name_idx = struct.unpack_from("<I", data, pos + 20)[0]
+                name = strings[name_idx] if name_idx < len(strings) else ""
+                if name == "application":
+                    attr_start, attr_size, attr_count = struct.unpack_from("<HHH", data, pos + 24)
+                    apos = pos + hs + attr_start
+                    for _ in range(attr_count):
+                        _a_ns, a_name, a_raw = struct.unpack_from("<III", data, apos)
+                        _vs, _vr, v_type, v_data = struct.unpack_from("<HBBI", data, apos + 12)
+                        key = strings[a_name] if a_name < len(strings) else ""
+                        if key == "label":
+                            if a_raw != 0xFFFFFFFF and a_raw < len(strings):
+                                s = strings[a_raw]
+                                if s:
+                                    return s, 0
+                            if v_type == 0x03 and v_data < len(strings):
+                                s = strings[v_data]
+                                if s:
+                                    return s, 0
+                            if v_type == 0x01:
+                                return "", v_data
+                        apos += attr_size
+                    return "", 0
+            pos += sz
+    except Exception:
+        pass
+    return "", 0
+
+
+def _arsc_resolve_string(arsc, res_id, _depth=0):
+    """在 resources.arsc 里按资源 id 取字符串（0x7f0e0001 → "沈阳故宫"）。
+
+    只实现 label 需要的那点：ResTable → package → type chunk → entry → Res_value(STRING)。
+    优先默认 config（locale 为空），没有就取第一个命中的语言。
+    """
+    if not arsc or not res_id or _depth > 3:
+        return ""
+    try:
+        target_pkg = (res_id >> 24) & 0xFF
+        target_type = (res_id >> 16) & 0xFF
+        target_entry = res_id & 0xFFFF
+        # ResTable_header 是 12 字节（type/headerSize/size/packageCount），子 chunk 从 headerSize 开始；
+        # 不是 AXML 的 8 字节 —— 用 8 会读到字符串池中间。
+        pos = struct.unpack_from("<H", arsc, 2)[0]
+        if pos < 12:
+            pos = 12
+        global_strings = None
+        found = ""
+        while pos + 8 <= len(arsc):
+            t, hs, sz = struct.unpack_from("<HHI", arsc, pos)
+            if sz <= 0:
+                break
+            if t == 0x0001 and global_strings is None:
+                global_strings = _axml_strings(arsc, pos)
+            elif t == 0x0200:
+                pkg_id = struct.unpack_from("<I", arsc, pos + 8)[0]
+                if pkg_id == target_pkg:
+                    p = pos + hs
+                    end = pos + sz
+                    while p + 8 <= end:
+                        ct, chs, csz = struct.unpack_from("<HHI", arsc, p)
+                        if csz <= 0:
+                            break
+                        if ct == 0x0201 and arsc[p + 8] == target_type:
+                            entry_count = struct.unpack_from("<I", arsc, p + 12)[0]
+                            entries_start = struct.unpack_from("<I", arsc, p + 16)[0]
+                            if target_entry < entry_count:
+                                off = struct.unpack_from("<I", arsc, p + chs + target_entry * 4)[0]
+                                if off != 0xFFFFFFFF:
+                                    ep = p + entries_start + off
+                                    esize = struct.unpack_from("<H", arsc, ep)[0]
+                                    # Res_value: uint16 size / uint8 res0 / uint8 dataType / uint32 data
+                                    # 所以 dataType 在 value 起点 + 3（不是 +2，+2 是 res0）
+                                    vtype = arsc[ep + esize + 3]
+                                    vdata = struct.unpack_from("<I", arsc, ep + esize + 4)[0]
+                                    val = ""
+                                    if vtype == 0x03 and global_strings and vdata < len(global_strings):
+                                        val = global_strings[vdata]
+                                    elif vtype == 0x01:
+                                        val = _arsc_resolve_string(arsc, vdata, _depth + 1)
+                                    if val:
+                                        # 默认语言（config locale 为空）优先，其他语言先记着
+                                        cfg_size = struct.unpack_from("<I", arsc, p + 20)[0]
+                                        is_default = True
+                                        if cfg_size >= 10:
+                                            # ResTable_config: size(4) mcc(2) mnc(2) language[2] …
+                                            lang = arsc[p + 28:p + 30]
+                                            is_default = (lang == b"\x00\x00")
+                                        if is_default:
+                                            return val
+                                        if not found:
+                                            found = val
+                        p += csz
+            pos += sz
+        return found
+    except Exception:
+        return ""
+
+
 def parse_apk_manifest(apk_path):
     """从 APK 里读出 (包名, 启动 Activity)。失败返回 (None, None)。
     处理 activity / activity-alias，识别带 MAIN + LAUNCHER 的那个。"""
@@ -847,6 +961,66 @@ def adb_manifest_bytes(serial, apk_path, timeout=60):
         return r.stdout or b""
     except Exception:
         return b""
+
+
+def adb_zip_bytes(serial, apk_path, entry, timeout=60):
+    """从设备上的 APK 里抽单个文件（exec-out unzip -p，不整包拉回电脑）。失败返回 b""。"""
+    try:
+        r = subprocess.run([ADB, "-s", serial, "exec-out",
+                            "unzip", "-p", apk_path, entry],
+                           capture_output=True, timeout=timeout)
+        return r.stdout or b""
+    except Exception:
+        return b""
+
+
+_DEVICE_LABEL_CACHE = {}
+
+
+def device_app_labels(serial, items):
+    """读设备上已安装应用的**显示名**（application label）。
+
+    老板 2026-12-04：「不要显示包名，直接用应用名」。设备上装的包在本地部署目录里
+    不一定有对应 APK，所以必须从设备本身读：
+      `exec-out unzip -p <base.apk> AndroidManifest.xml` → label 是字面量就直接用，
+      是 @string/xxx 就再抽 `resources.arsc` 按资源 id 查。
+    每个包 1~2 次 exec-out（只取 manifest 几 KB + arsc 几百 KB），并发 6 路，结果缓存 10 分钟。
+    """
+    if not items:
+        return {}
+    now = time.time()
+    c = _DEVICE_LABEL_CACHE.get(serial)
+    if c and c["map"] and now - c["at"] < 600:
+        return c["map"]
+
+    def one(it):
+        pkg, apk = it
+        if not apk:
+            return pkg, ""
+        try:
+            manifest = adb_zip_bytes(serial, apk, "AndroidManifest.xml", 20)
+            label, rid = _axml_application_label(manifest)
+            if label:
+                return pkg, label
+            if rid:
+                arsc = adb_zip_bytes(serial, apk, "resources.arsc", 40)
+                s = _arsc_resolve_string(arsc, rid)
+                if s:
+                    return pkg, s
+        except Exception:
+            pass
+        return pkg, ""
+
+    out = {}
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            for pkg, label in ex.map(one, items):
+                if label:
+                    out[pkg] = label
+    except Exception:
+        pass
+    _DEVICE_LABEL_CACHE[serial] = {"at": now, "map": out}
+    return out
 
 
 def device_admin_component(serial, pkg, apk=None):
@@ -1822,25 +1996,55 @@ def local_apk_packages():
 
 
 def list_installed_apps(serial):
-    """列出设备上已安装的第三方应用（pm list packages -3），供前端显示与逐个卸载。"""
+    """列出设备上已安装的第三方应用（pm list packages -3 -f），供前端显示与逐个卸载。
+
+    label（显示名）优先从**设备上的 APK** 读，读不到才用本地部署目录的 APK 文件名，最后才显示包名。
+    老板 2026-12-04：「不要显示包名，直接用应用名」——本地部署目录不一定有设备上装的包，必须从设备读。
+    """
     if serial not in list_devices():
         return {"serial": serial, "apps": [], "error": f"设备 {serial} 不在线"}
-    rc, out = adb_shell(serial, ["shell", "pm", "list", "packages", "-3"], timeout=60)
+    rc, out = adb_shell(serial, ["shell", "pm", "list", "packages", "-3", "-f"], timeout=60)
     if rc != 0:
         return {"serial": serial, "apps": [],
                 "error": (((out or "").strip() or "adb 执行失败")[:300])}
     local = local_apk_packages()
-    apps = []
+    rows = []
     for line in (out or "").splitlines():
         line = line.strip()
         if not line.startswith("package:"):
             continue
-        pkg = line[len("package:"):].strip()
+        body = line[len("package:"):].strip()
+        if not body:
+            continue
+        # `package:/data/app/~~xxx==/com.hsy.hcxf-yyy==/base.apk=com.hsy.hcxf`
+        # 路径里带 `==`，所以从右往左切最后一个 `=`
+        if "=" in body:
+            apk_path, pkg = body.rsplit("=", 1)
+        else:
+            apk_path, pkg = "", body
+        pkg = pkg.strip()
         if not pkg:
             continue
         info = local.get(pkg) or {}
-        apps.append({"pkg": pkg, "apk": info.get("file", ""), "label": info.get("label", "")})
-    # 有可读名称的按名称排，其余的按包名
+        rows.append({
+            "pkg": pkg,
+            "apk_path": apk_path.strip(),
+            "apk": info.get("file", ""),
+            "label": info.get("label", ""),
+        })
+
+    try:
+        dev = device_app_labels(serial, [(r["pkg"], r["apk_path"]) for r in rows])
+    except Exception:
+        dev = {}
+
+    apps = []
+    for r in rows:
+        apps.append({
+            "pkg": r["pkg"],
+            "apk": r["apk"],
+            "label": dev.get(r["pkg"]) or r["label"] or "",
+        })
     apps.sort(key=lambda a: ((a.get("label") or a["pkg"]).lower()))
     return {"serial": serial, "apps": apps, "error": ""}
 

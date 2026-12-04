@@ -1,13 +1,13 @@
 {
-  "version": "1.2.5",
-  "notes": "助手显示 WiFi/蓝牙状态、点连接 WiFi 自动打开；下载列表只保留最新版本；应用下拉显示 APP 名称",
+  "version": "1.2.6",
+  "notes": "设备卡片应用下拉：直接从设备 APK 读应用名，不再显示包名",
   "files": {
-    "launcher.exe": "5030f1abb5cb8cc2cfa735b44d4e5048",
-    "web/server.py": "dd11df48a90009923e7becfb2e04b96c",
+    "launcher.exe": "08ff9ac9eac8e03857c99ebd8bd6124f",
+    "web/server.py": "e44dc4ddbc127bae511ad7538df2f528",
     "web/index.html": "245736e4aba73e689c016483a07e0f55",
     "web/updater.py": "ee094961d0a2c83c8b498db32a429dc9",
     "启动.bat": "2cf9059ba2f66b7607fd34197477ec81",
-    "devupdate-app/DevUpdate.apk": "df5f39e59dbb1ef756eb6f0175f2a6d0",
+    "devupdate-app/DevUpdate.apk": "bafe703bee08ad09658560fd50025cd9",
     "scrcpy/avcodec-61.dll": "b060e7f5fda9f824c42d5d78aeb8b0bd",
     "scrcpy/avformat-61.dll": "5b977bb2cc8238e23130e3e009c77e66",
     "scrcpy/avutil-59.dll": "fb69b85010e1d2bfb1b3ff4cef1d5f90",
