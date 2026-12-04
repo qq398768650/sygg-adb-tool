@@ -436,6 +436,18 @@ DO 能带来两件事：**静默装业务包**（不再弹系统「要安装此�
 - **名字**：`PROJECT_CN_NAMES` 是**权威表**（优先级高于后端 `displayName`），因为后台 displayName 有错别字（张壁古堡 → 张碧古堡）
   和 GBK 乱码，后端没有改名接口。
 - 结果缓存 60 秒（`_CDN_PKG_CACHE`）；改了 server.py 必须重打包 `launcher.exe` 才生效（`release.ps1` 会按 mtime 自动重建）。
+- **只列最新版本（2026-12-04）**：默认每个景区只返回 `versionCode` 最大的一条（老板：「只显示最新的版本，不要历史版本」）。
+  要历史版本时给 `/api/cdn_packages` 传 `all=1`（这条路径不走缓存）。
+
+### 6.11 设备卡片的应用下拉显示 APP 名称（2026-12-04）
+
+设备卡片里「选择应用」的下拉以前显示包名（`com.hsy.…`），老板要求直接显示 APP 名称。
+
+- `local_apk_packages()` 现在递归扫「项目根目录 + `部署/` 下两层 + `devupdate-app/DevUpdate.apk`」，
+  返回 `{包名: {"file","label"}}`；`label` 由 APK 文件名清洗（`沈阳故宫_v67.apk` → `沈阳故宫`，
+  `app-release` 这类通用名返回空）。扫描结果缓存 30 秒。
+- `/api/apps` 每项多一个 `label` 字段；前端 `option` 显示 `label || pkg`，`title` 里带完整包名。
+- ⚠ 设备上的包如果在本地找不到对应 APK（现场直接 adb install 的），仍然显示包名 —— 这是兜底，不是 bug。
 
 ## 7. 代码约定
 
