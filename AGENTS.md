@@ -262,6 +262,9 @@ subprocess.Popen(["cmd", "/c", "start", "", "/min", "powershell", ...],
   - 自动同步的规则：**已有条目的显示名沿用旧清单**（后端 `displayName` 有脏数据，例如「张壁古堡」在后台写成「张碧古堡」），只更新 `pkg`；
     新景区按 `ScenicProjectMap` 的本地目录名（去 demo 后缀）取显示名。仓库路径探测：EditorPrefs `ArPublish.DevupdateRepo` → 环境变量 `SYGG_ADB_TOOL` → 常见桌面路径；都不通就只写 Console 警告，不阻断注册。
   - 手动对齐：Unity 菜单 `工具/同步助手景区清单`。
+  - **网络清单与内置清单取并集（v1.3.9）**：`applyProjects` 以网络清单为准，再补上 `DEFAULT_PROJECTS` 里缺的条目。
+    因为 jsDelivr 的 `@main` 缓存可能滞后（刚注册的景区还没刷出来），直接替换会把内置清单里的景区顶掉；取并集后即使网络清单是旧的也不会少景区。
+    下线景区需要从两处同时删（内置清单要随 APK 发版才生效）。
   - **没网也要能用**：清单每项带 `pkg`（`projects.json` 的 `pkg` 字段 / `DEFAULT_PROJECTS` 第三列），断网时照样显示「本机 v60 · 连不上服务器，检查 WiFi」；本机装了的项目点一下会问「要现在打开它吗」，直接拉起业务 App，不用先联网。
   - **可以同时下载多个**（线程池 4），状态行显示「正在下载 N 个：A 12% · B 45%」，安装走队列一次弹一个。
   - **返回主界面不会中断下载**：`onDestroy()` 用 `pool.shutdown()` 而不是 `shutdownNow()`，正在写的文件让它写完；中途真断了，重新点同一项会用 `Range: bytes=<已有长度>-` 续传（`downloadFile` 末尾校验 `out.length() == total`，不完整就报错让用户再点一次）。
