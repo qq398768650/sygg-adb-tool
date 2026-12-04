@@ -443,11 +443,16 @@ DO 能带来两件事：**静默装业务包**（不再弹系统「要安装此�
 
 设备卡片里「选择应用」的下拉以前显示包名（`com.hsy.…`），老板要求直接显示 APP 名称。
 
-- `local_apk_packages()` 现在递归扫「项目根目录 + `部署/` 下两层 + `devupdate-app/DevUpdate.apk`」，
-  返回 `{包名: {"file","label"}}`；`label` 由 APK 文件名清洗（`沈阳故宫_v67.apk` → `沈阳故宫`，
-  `app-release` 这类通用名返回空）。扫描结果缓存 30 秒。
-- `/api/apps` 每项多一个 `label` 字段；前端 `option` 显示 `label || pkg`，`title` 里带完整包名。
-- ⚠ 设备上的包如果在本地找不到对应 APK（现场直接 adb install 的），仍然显示包名 —— 这是兜底，不是 bug。
+- **名称从设备上的 APK 读**（本地部署目录不一定有设备装的包，靠文件名覆盖不全）：
+  `pm list packages -3 -f` 拿 `包名 + base.apk 路径` → `adb exec-out unzip -p <apk> AndroidManifest.xml`
+  取 `<application android:label>`：字面量直接用，`@string/app_name` 就再抽 `resources.arsc`
+  按资源 id 查字符串（纯 Python 解析 ResTable，见 `_arsc_resolve_string`，**不需要 aapt**）。
+- 性能：每个包 1~2 次 exec-out（manifest 几 KB + arsc 几百 KB），6 路并发，结果缓存 10 分钟（`_DEVICE_LABEL_CACHE`）。
+- 优先级：**设备 label > 本地部署目录 APK 文件名清洗 > 包名**。整个流程失败也只会退回包名，不影响其它功能。
+- `/api/apps` 每项字段 `{pkg, apk, label}`；前端 `option` 显示 `label || pkg`，`title` 里带完整包名。
+- 解析器两个坑（都已踩过）：
+  1. `resources.arsc` 的 `ResTable_header` 是 **12 字节**（比 AXML 多一个 packageCount），子 chunk 从 `headerSize` 开始，按 8 字节会读到字符串池中间；
+  2. `Res_value` 的 `dataType` 在 value 起点 **+3**（+2 是 `res0` 保留字节），写成 +2 会永远拿不到 STRING。
 
 ## 7. 代码约定
 
