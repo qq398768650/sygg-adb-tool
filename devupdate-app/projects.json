@@ -10,7 +10,7 @@
     { "key": "qiao_jia_da_yuan", "name": "乔家大院", "pkg": "com.hsy.qjdy" },
     { "key": "anhui_xidi", "name": "安徽西递", "pkg": "com.hsy.xidi" },
     { "key": "jie_zhou_guan_di_miao", "name": "解州关帝庙", "pkg": "com.hsy.jzgdm" },
-    { "key": "zhang_bi_gu_bao", "name": "张壁古堡", "pkg": "com.hsy.zbgb" },
+    { "key": "zhang_bi_gu_bao", "name": "张碧古堡", "pkg": "com.hsy.zbgb" },
     { "key": "yu_ci_xian_ya", "name": "榆次县衙", "pkg": "com.hsy.ycxy" },
     { "key": "ying_xian_mu_ta", "name": "应县木塔", "pkg": "com.hsy.yxmt" },
     { "key": "qufu_san_kong", "name": "曲阜三孔", "pkg": "com.hsy.qfsankong" },
