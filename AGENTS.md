@@ -256,6 +256,12 @@ subprocess.Popen(["cmd", "/c", "start", "", "/min", "powershell", ...],
 - **检查更新**：景区清单走网络文件 `devupdate-app/projects.json`（App 启动时先试 `http://cdn2.vr.hoseavr.com/arasset/projects.json`，再试 jsDelivr 的
   `.../devupdate-app/projects.json`，都失败才用内置 `UpdateActivity.DEFAULT_PROJECTS` 兜底）。
   **新增景区只改 `projects.json` + 推送 + purge jsDelivr，不用重打 APK**；内置兜底清单也应顺手补一条，防止设备没网时列表缺项。
+  - **2026-12-04 起已自动化**：Unity 端 `Assets/Editor/ScenicProjectMap.SetProject()` 登记成功后触发 `Registered` 事件，
+    `Assets/Editor/ApkPublish/DevupdateProjectSync.cs` 会自动「拉 `listArProjects.do` 全量 → 重写本仓库的 `projects.json` → git push → purge jsDelivr」。
+    所以在「打包发布」页 / 网页端注册景区后，助手列表会自己多出这一项，**不要再手工改 projects.json**（除非自动同步失败，Console 会打 `[DevupdateSync]` 警告）。
+  - 自动同步的规则：**已有条目的显示名沿用旧清单**（后端 `displayName` 有脏数据，例如「张壁古堡」在后台写成「张碧古堡」），只更新 `pkg`；
+    新景区按 `ScenicProjectMap` 的本地目录名（去 demo 后缀）取显示名。仓库路径探测：EditorPrefs `ArPublish.DevupdateRepo` → 环境变量 `SYGG_ADB_TOOL` → 常见桌面路径；都不通就只写 Console 警告，不阻断注册。
+  - 手动对齐：Unity 菜单 `工具/同步助手景区清单`。
   - **没网也要能用**：清单每项带 `pkg`（`projects.json` 的 `pkg` 字段 / `DEFAULT_PROJECTS` 第三列），断网时照样显示「本机 v60 · 连不上服务器，检查 WiFi」；本机装了的项目点一下会问「要现在打开它吗」，直接拉起业务 App，不用先联网。
   - **可以同时下载多个**（线程池 4），状态行显示「正在下载 N 个：A 12% · B 45%」，安装走队列一次弹一个。
   - **返回主界面不会中断下载**：`onDestroy()` 用 `pool.shutdown()` 而不是 `shutdownNow()`，正在写的文件让它写完；中途真断了，重新点同一项会用 `Range: bytes=<已有长度>-` 续传（`downloadFile` 末尾校验 `out.length() == total`，不完整就报错让用户再点一次）。
