@@ -3,6 +3,7 @@ package com.hsy.devupdate;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSuggestion;
@@ -61,7 +62,27 @@ public class PassActivity extends Activity {
         render();
         if (openNetwork) {
             hint.setText("这个热点不需要密码，按「连接」即可");
+        } else {
+            // 记住上次连成功的密码：现场再连同一个 WiFi 不用一个字一个字按遥控器
+            String saved = wifiPwdStore().getString("pwd_" + ssid, "");
+            if (saved != null && saved.length() >= 8) {
+                pwd.setLength(0);
+                pwd.append(saved);
+                render();
+                hint.setText("已记住上次的密码，直接按「连接」即可（要改密码先按「清空」）");
+            }
         }
+    }
+
+    private SharedPreferences wifiPwdStore() {
+        return getSharedPreferences("wifi_pwd", Context.MODE_PRIVATE);
+    }
+
+    /** 连接成功后记住密码（明文存在应用私有目录，现场设备本来就没有多用户）。 */
+    private void rememberPassword() {
+        try {
+            wifiPwdStore().edit().putString("pwd_" + ssid, pwd.toString()).apply();
+        } catch (Exception ignored) { }
     }
 
     private void render() {
@@ -113,6 +134,13 @@ public class PassActivity extends Activity {
 
     private void buildActions() {
         actions.removeAllViews();
+        // 输入界面也要能返回（老板 2026-12-07：没有输入界面没有返回的功能）
+        addAction("← 返回", new Runnable() {
+            @Override public void run() {
+                if (connecting) cancelConnect();
+                finish();
+            }
+        });
         addAction(page == 0 ? "abc" : "123", new Runnable() {
             @Override public void run() {
                 page = (page == 0) ? 1 : 0;
@@ -267,37 +295,68 @@ public class PassActivity extends Activity {
         hint.setText("正在连接 " + ssid + " …");
         buildActions();
 
+        final String fpass = pass;
+        // ① 有本地 adbd 时直接 `cmd wifi connect-network`：比「提交建议 + disconnect」快很多，
+        //    也不会弹系统「是否允许连接建议的网络」。没 adbd 才退回建议路径。
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String err = "";
+                boolean ok = false;
+                try {
+                    String q = quote(ssid);
+                    String cmd = openNetwork
+                            ? "cmd wifi connect-network " + q + " open"
+                            : "cmd wifi connect-network " + q + " wpa2 " + quote(fpass);
+                    String out = AdbLocal.shell(cmd, 8000);
+                    ok = out != null;     // null = 本机没有 adbd / 需要认证
+                    android.util.Log.i("PassActivity", "adb " + cmd + " -> " + out);
+                } catch (Exception e) {
+                    err = String.valueOf(e);
+                }
+                final boolean viaAdb = ok;
+                final String lastErr = err;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (!connecting) return;
+                        if (!viaAdb) {
+                            try {
+                                submitSuggestion(fpass);
+                            } catch (Exception e) {
+                                failConnect("提交失败：" + e.getMessage()
+                                        + (lastErr.isEmpty() ? "" : "（" + lastErr + "）"));
+                                return;
+                            }
+                        }
+                        poll();
+                    }
+                });
+            }
+        }, "wifi-pass-connect").start();
+    }
+
+    /** 没有 adbd 时的兜底：交给系统「建议网络」，多数机型要弹一次允许框。 */
+    @SuppressWarnings("deprecation")
+    private void submitSuggestion(String pass) {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wm == null) throw new IllegalStateException("WiFi 服务不可用");
         WifiNetworkSuggestion.Builder builder = new WifiNetworkSuggestion.Builder().setSsid(ssid);
-        if (!openNetwork) {
-            builder.setWpa2Passphrase(pass);
-        }
+        if (!openNetwork) builder.setWpa2Passphrase(pass);
         submitted = builder.build();
-        int status;
-        try {
-            status = wifi.addNetworkSuggestions(Collections.singletonList(submitted));
-        } catch (Exception e) {
-            connecting = false;
-            submitted = null;
-            hint.setText("提交失败：" + e);
-            dimKeys(false);
-            buildActions();
-            focusLast();
-            return;
-        }
+        int status = wm.addNetworkSuggestions(Collections.singletonList(submitted));
         // 0=成功 3=已存在同样的建议，两者都算提交成功
         if (status != WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
                 && status != WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE) {
-            connecting = false;
             submitted = null;
-            hint.setText("系统拒绝了连接请求（status=" + status + "）");
-            dimKeys(false);
-            buildActions();
-            focusLast();
-            return;
+            throw new IllegalStateException("系统拒绝了连接请求（status=" + status + "）");
         }
-        // 断开当前网络，逼系统选新提交的网络
-        try { wifi.disconnect(); } catch (Exception ignored) {}
-        poll();
+        // 断开当前网络，逼系统选新提交的网络（多数机型不生效，尽力而为）
+        try { wm.disconnect(); } catch (Exception ignored) { }
+    }
+
+    /** shell 单引号转义（SSID/密码带空格、引号也不会拆错）。 */
+    private static String quote(String s) {
+        if (s == null) s = "";
+        return "'" + s.replace("'", "'\\''") + "'";
     }
 
     @SuppressWarnings("deprecation")
@@ -309,20 +368,21 @@ public class PassActivity extends Activity {
         if (ssid != null && ssid.equals(cur)) {
             connecting = false;
             submitted = null;
+            rememberPassword();
             Intent data = new Intent();
             data.putExtra("msg", "已连接 " + ssid);
             setResult(RESULT_OK, data);
             finish();
             return;
         }
-        if (tries > 20) {
-            failConnect("40 秒内没连上。可能密码不对、不在范围内，或热点有客户端隔离。\n改密码后再按「连接」，或按返回键重选热点。");
+        if (tries > 38) {     // 800ms × 38 ≈ 30 秒
+            failConnect("30 秒内没连上。可能密码不对、不在范围内，或热点有客户端隔离。\n改密码后再按「连接」，或按「← 返回」重选热点。");
             return;
         }
-        hint.setText("正在连接 " + ssid + " … " + (tries * 2) + "s（按返回可取消）");
+        hint.setText("正在连接 " + ssid + " … " + Math.round(tries * 0.8f) + "s（按「← 返回」可取消）");
         handler.postDelayed(new Runnable() {
             @Override public void run() { poll(); }
-        }, 2000);
+        }, 800);
     }
 
     /** 连接中把键盘变灰，避免看起来「按键没反应」。 */

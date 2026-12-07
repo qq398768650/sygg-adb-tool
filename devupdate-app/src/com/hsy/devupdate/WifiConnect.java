@@ -79,25 +79,25 @@ public class WifiConnect {
             try { wifi.setWifiEnabled(true); } catch (Exception ignored) {}
         }
 
-        // 有本地 adbd 时先用 shell 命令真正切网。
-        // 普通 App 的 wifi.disconnect() 在 Android 10+ 不生效，已经连着别的网络时
-        // WifiNetworkSuggestion 不会被系统选中 —— 这是「扫码后一直连不上」的根因。
+        // 有本地 adbd 时直接用 shell 命令真正切网（快、不弹系统框）。
+        // 没 adbd 才退回 WifiNetworkSuggestion —— 普通 App 的 wifi.disconnect() 在 Android 10+
+        // 不生效，已经连着别的网络时建议网络不会被系统选中（「一直连不上」的老根因）。
         new Thread(new Runnable() {
             @Override public void run() {
+                boolean viaAdb = false;
                 try {
-                    if (AdbLocal.available()) {
-                        String q = quote(WifiConnect.this.ssid);
-                        String cmd = open
-                                ? "cmd wifi connect-network " + q + " open"
-                                : "cmd wifi connect-network " + q + " wpa2 " + quote(WifiConnect.this.pwd);
-                        String out = AdbLocal.shell(cmd, 20000);
-                        android.util.Log.i("WifiConnect", "adb " + cmd + " -> " + out);
-                    }
+                    String q = quote(WifiConnect.this.ssid);
+                    String cmd = open
+                            ? "cmd wifi connect-network " + q + " open"
+                            : "cmd wifi connect-network " + q + " wpa2 " + quote(WifiConnect.this.pwd);
+                    String out = AdbLocal.shell(cmd, 8000);
+                    viaAdb = out != null;       // null = 本机没有 adbd / 需要认证
+                    android.util.Log.i("WifiConnect", "adb " + cmd + " -> " + out);
                 } catch (Exception e) {
                     android.util.Log.w("WifiConnect", "adb connect-network 失败: " + e);
                 }
-                submitSuggestion(wifi);
-                ui.postDelayed(pollTask, 2000);
+                if (!viaAdb) submitSuggestion(wifi);
+                ui.postDelayed(pollTask, 800);
             }
         }, "wifi-connect").start();
         return true;
@@ -143,7 +143,15 @@ public class WifiConnect {
     }
 
     public int elapsedSeconds() {
-        return tries * 2;
+        return Math.round(tries * 0.8f);
+    }
+
+    /** 连接成功后记住密码（下次扫码/重连同一 WiFi 时可以预填）。 */
+    private void savePwd() {
+        try {
+            ctx.getSharedPreferences("wifi_pwd", Context.MODE_PRIVATE).edit()
+                    .putString("pwd_" + ssid, pwd).apply();
+        } catch (Exception ignored) { }
     }
 
     private final Runnable pollTask = new Runnable() {
@@ -152,14 +160,15 @@ public class WifiConnect {
             if (!running) return;
             tries++;
             if (ssid != null && ssid.equals(currentSsid(ctx))) {
+                savePwd();
                 finish(true, "已连接 " + ssid);
                 return;
             }
-            if (tries > 20) {
-                finish(false, "40 秒内没连上。可能密码不对、不在范围内，或热点有客户端隔离。");
+            if (tries > 38) {     // 800ms × 38 ≈ 30 秒
+                finish(false, "30 秒内没连上。可能密码不对、不在范围内，或热点有客户端隔离。");
                 return;
             }
-            ui.postDelayed(this, 2000);
+            ui.postDelayed(this, 800);
         }
     };
 

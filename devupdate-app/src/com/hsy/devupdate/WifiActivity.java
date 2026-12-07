@@ -153,7 +153,7 @@ public class WifiActivity extends Activity {
         scanTimeout = new Runnable() {
             @Override public void run() { onScanDone(true); }
         };
-        handler.postDelayed(scanTimeout, 8000);
+        handler.postDelayed(scanTimeout, 4000);
     }
 
     private void onScanDone(boolean updated) {
