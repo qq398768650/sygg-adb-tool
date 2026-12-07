@@ -60,9 +60,60 @@ public class WifiConnect {
         }
     }
 
+    /** 当前是不是**真正**连在这个 SSID 上：SSID 匹配且 supplicant 已完成。
+     *  只看 SSID 会把「连接中 / 密码错但还挂着旧网络」当成连上。 */
+    @SuppressWarnings("deprecation")
+    public static boolean isConnectedTo(Context ctx, String target) {
+        if (target == null || target.isEmpty()) return false;
+        try {
+            WifiManager wifi = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi == null) return false;
+            WifiInfo info = wifi.getConnectionInfo();
+            if (info == null || info.getSSID() == null) return false;
+            String s = info.getSSID();
+            if (s.startsWith("\"") && s.endsWith("\"") && s.length() > 1) {
+                s = s.substring(1, s.length() - 1);
+            }
+            if (!target.equals(s)) return false;
+            return info.getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 删掉该 SSID 已保存的旧配置，确保这次输入的密码被真正验证（有 adbd 才行）。 */
+    private static void forgetSaved(String target) {
+        if (target == null || target.isEmpty()) return;
+        try {
+            String out = AdbLocal.shell("cmd wifi list-networks", 6000);
+            if (out == null) return;
+            String want = target.trim();
+            for (String line : out.split("\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || t.startsWith("Network Id")) continue;
+                String[] parts = t.split("\\s+");
+                String name = parts.length >= 2 ? parts[1] : "";
+                // SSID 含空格时 split 会切错，退回固定列宽（第 13~42 列是 SSID）
+                if (!want.equals(name) && line.length() > 42) {
+                    name = line.substring(13, 42).trim();
+                }
+                if (want.equals(name) && parts.length >= 1) {
+                    AdbLocal.shell("cmd wifi forget-network " + parts[0], 5000);
+                    android.util.Log.i("WifiConnect", "forget " + parts[0] + " (" + want + ")");
+                    return;
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
     /** 开始连接；已经有连接在进行时直接返回 false。 */
     public boolean connect(String ssid, String pass, boolean open, Callback cb) {
         if (running) return false;
+        // 当前就连在这个网络上：直接算成功，别再 forget/重连（会白白断开一次）
+        if (isConnectedTo(ctx, ssid)) {
+            cb.onResult(true, "当前已经连在 " + ssid);
+            return true;
+        }
         final WifiManager wifi = (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
         if (wifi == null) {
             cb.onResult(false, "WiFi 服务不可用");
@@ -87,6 +138,8 @@ public class WifiConnect {
                 boolean viaAdb = false;
                 try {
                     String q = quote(WifiConnect.this.ssid);
+                    // 有旧配置就先删，否则系统拿旧密码连上会被误判成「这次密码正确」
+                    forgetSaved(WifiConnect.this.ssid);
                     String cmd = open
                             ? "cmd wifi connect-network " + q + " open"
                             : "cmd wifi connect-network " + q + " wpa2 " + quote(WifiConnect.this.pwd);
@@ -159,7 +212,7 @@ public class WifiConnect {
         public void run() {
             if (!running) return;
             tries++;
-            if (ssid != null && ssid.equals(currentSsid(ctx))) {
+            if (isConnectedTo(ctx, ssid)) {
                 savePwd();
                 finish(true, "已连接 " + ssid);
                 return;

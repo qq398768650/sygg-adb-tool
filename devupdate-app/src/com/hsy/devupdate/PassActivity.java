@@ -280,7 +280,7 @@ public class PassActivity extends Activity {
             return;
         }
         // 已经连在这个网络上时，输什么密码都会「看起来成功」，直接说明情况避免误判
-        if (ssid != null && ssid.equals(currentSsid())) {
+        if (isConnectedTo(ssid)) {
             hint.setText("当前已经连在 " + ssid + " 上，不需要再连（要换密码请先在系统设置里忘记网络）");
             return;
         }
@@ -304,6 +304,8 @@ public class PassActivity extends Activity {
                 boolean ok = false;
                 try {
                     String q = quote(ssid);
+                    // 有旧配置就先删（否则系统用旧密码连上，会被误判为本次密码正确）
+                    forgetSaved(ssid);
                     String cmd = openNetwork
                             ? "cmd wifi connect-network " + q + " open"
                             : "cmd wifi connect-network " + q + " wpa2 " + quote(fpass);
@@ -332,6 +334,52 @@ public class PassActivity extends Activity {
                 });
             }
         }, "wifi-pass-connect").start();
+    }
+
+    /** 先把该 SSID 的旧配置删掉：否则系统可能拿上次保存的正确密码自动连上，
+     *  看起来就像「这次输入的错密码也连上了」（老板 2026-12-07 实测的 bug）。 */
+    private static void forgetSaved(String target) {
+        if (target == null || target.isEmpty()) return;
+        try {
+            String out = AdbLocal.shell("cmd wifi list-networks", 6000);
+            if (out == null) return;      // 没有 adbd：普通 App 删不掉系统保存的网络，只能跳过
+            String want = target.trim();
+            for (String line : out.split("\n")) {
+                String t = line.trim();
+                if (t.isEmpty() || t.startsWith("Network Id")) continue;
+                String[] parts = t.split("\\s+");
+                String name = parts.length >= 2 ? parts[1] : "";
+                // SSID 含空格时 split 会切错，退回固定列宽（第 13~42 列是 SSID）
+                if (!want.equals(name) && line.length() > 42) {
+                    name = line.substring(13, 42).trim();
+                }
+                if (want.equals(name) && parts.length >= 1) {
+                    AdbLocal.shell("cmd wifi forget-network " + parts[0], 5000);
+                    android.util.Log.i("PassActivity", "forget " + parts[0] + " (" + want + ")");
+                    return;
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /** 真的连上了吗：SSID 匹配 **且** supplicant 已完成（COMPLETED）。
+     *  只看 SSID 会被「连接中/密码错但还挂着旧网络」骗过去。 */
+    @SuppressWarnings("deprecation")
+    private boolean isConnectedTo(String target) {
+        if (target == null || target.isEmpty()) return false;
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi == null) return false;
+            WifiInfo info = wifi.getConnectionInfo();
+            if (info == null) return false;
+            String s = info.getSSID();
+            if (s == null) return false;
+            if (s.startsWith("\"") && s.endsWith("\"") && s.length() > 1) s = s.substring(1, s.length() - 1);
+            if (!target.equals(s)) return false;
+            return info.getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 没有 adbd 时的兜底：交给系统「建议网络」，多数机型要弹一次允许框。 */
@@ -363,9 +411,7 @@ public class PassActivity extends Activity {
     private void poll() {
         if (!connecting) return;
         tries++;
-        String cur = currentSsid();
-
-        if (ssid != null && ssid.equals(cur)) {
+        if (isConnectedTo(ssid)) {
             connecting = false;
             submitted = null;
             rememberPassword();
