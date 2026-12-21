@@ -211,6 +211,13 @@ subprocess.Popen(["cmd", "/c", "start", "", "/min", "powershell", ...],
 `read_local_version()` / `fetch_remote_version()` / `start_self_update()` / `_updater_cmd()`；
 路由：`GET /api/version`、`GET /api/check_update`、`POST /api/update`（异步，立即返回 `started`）、`GET /api/update_status`（进度 + 日志）、`POST /api/restart`。
 
+- **坑：单独发助手新版会让安装工具一直提示「发现新版本 v同号」（2026-12-21）**：
+  `version.json` 的 `files` 里记了 `devupdate-app/DevUpdate.apk` 的 MD5（给老客户端升级时补齐用）。
+  只发助手新版（push APK + devupdate.json、不跑 `release.ps1`）时，仓库里的 APK 变了、`version.json` 里的 MD5 还是旧的
+  → `/api/check_update` 的 `changed` 只有 `devupdate-app/DevUpdate.apk` → `has_update=true`，页面永远提示有新版本。
+  **1.2.8 起**：版本号相同时，纯 `devupdate-app/*` 的 MD5 漂移不再算 `has_update`（版本真的更高时照常全量对齐）。
+  发助手新版后如果想立刻消掉漂移，跑一次 `release.ps1`（会重算 version.json 的 MD5）。
+
 ### 6.6 无线调试（adb over TCP）
 `device_ip(serial)` / `wifi_debug_enable(serial, port=5555, keep=True)` / `wifi_debug_disable(serial)`；
 路由：`POST /api/wifi_debug`、`POST /api/wifi_debug_off`。开启流程 = 读 IP → `adb root` → 可选写
