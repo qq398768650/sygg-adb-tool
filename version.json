@@ -1,13 +1,13 @@
 {
-  "version": "1.2.7",
-  "notes": "修复注入 WiFi 报「没有在线设备」（设备列表是 serial 字符串数组，被当成对象）",
+  "version": "1.2.8",
+  "notes": "修复安装工具因助手 APK 升级而一直提示有新版本；版本号相同时不再把 devupdate-app 的 MD5 漂移算作更新",
   "files": {
-    "launcher.exe": "08ff9ac9eac8e03857c99ebd8bd6124f",
-    "web/server.py": "e44dc4ddbc127bae511ad7538df2f528",
+    "launcher.exe": "a2e760239aff7d70c22b2e9f4c592f15",
+    "web/server.py": "b7d500a3e4dd77754fe8654f5e4d1797",
     "web/index.html": "772ebba144fcaf97edb6fdbcd7fdf9fb",
     "web/updater.py": "ee094961d0a2c83c8b498db32a429dc9",
     "启动.bat": "2cf9059ba2f66b7607fd34197477ec81",
-    "devupdate-app/DevUpdate.apk": "bafe703bee08ad09658560fd50025cd9",
+    "devupdate-app/DevUpdate.apk": "bbf101ba73dc7a3b26d5acbda22a1107",
     "scrcpy/avcodec-61.dll": "b060e7f5fda9f824c42d5d78aeb8b0bd",
     "scrcpy/avformat-61.dll": "5b977bb2cc8238e23130e3e009c77e66",
     "scrcpy/avutil-59.dll": "fb69b85010e1d2bfb1b3ff4cef1d5f90",

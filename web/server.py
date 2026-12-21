@@ -3857,7 +3857,14 @@ class Handler(BaseHTTPRequestHandler):
                 fp = os.path.join(PROJECT_DIR, rel.replace("/", os.sep))
                 if _md5_file(fp).lower() != str(want).lower():
                     changed.append(rel)
-            has_update = (ver_tuple(rv) > ver_tuple(local)) or bool(changed)
+            # 🔴 2026-12-21：`devupdate-app/*`（安装包更新助手的 APK / 清单）有自己的自更新通道。
+            # 发助手新版时只 push 那两文件、不重发 launcher，仓库里的 APK 变了但 version.json 里
+            # 记的 MD5 还是旧值 → 如果把它算进 changed，安装工具就会永远「发现新版本 v同号」
+            # （老板反馈「一直显示有新版本」，实测 changed=["devupdate-app/DevUpdate.apk"]）。
+            # 所以版本号相同时，只看 `devupdate-app/` 以外的文件有没有漂移；
+            # 版本号真的更高时（rv > local）照常更新，顺便把 devupdate-app/ 对齐。
+            only_helper = bool(changed) and all(r.startswith("devupdate-app/") for r in changed)
+            has_update = (ver_tuple(rv) > ver_tuple(local)) or (bool(changed) and not only_helper)
             self._send(200, {"ok": True, "local": local, "remote": rv,
                              "has_update": has_update,
                              "changed": changed, "notes": remote.get("notes", "")})
